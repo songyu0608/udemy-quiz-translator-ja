@@ -1,32 +1,30 @@
 # Udemy Quiz Translator (JA)
 
-Udemy의 **영어 퀴즈와 연습 시험을 일본어로 읽을 수 있는 Chrome 확장 프로그램**입니다. 원래 문제와 선택지는 바꾸지 않고 일본어 번역을 옆에 표시합니다. 화면이 좁으면 원문 바로 아래에 표시합니다.
+> Read English Udemy quizzes in Japanese without replacing the original text.
 
-## 주요 기능
+Udemy の英語クイズ・模擬試験の問題と選択肢に、日本語訳を添える Chrome 拡張機能です。原文を残し、画面幅に応じて横または直下に訳を表示します。採点後の結果・解説も認識できる場合は対象にします。
 
-- 문제와 선택지를 자동 번역합니다. 채점 후 표시되는 결과와 해설도 인식할 수 있을 때 번역합니다.
-- `dictionary-terms.js`에 등록된 AWS, Claude 등 개발 용어는 영어 표기를 유지합니다.
-- 강의 영상 자막은 번역하지 않습니다.
+## 実装のポイント
 
-## 설치
+技術用語を辞書で保護して訳文に復元し、復元できない場合は通常の翻訳に切り替えます。問題移動後に古い翻訳結果が届いても、新しい問題を上書きしないようにしています。外部の翻訳 API キーは不要です。
 
-데스크톱 Chrome 138 이상과 [Chrome 내장 번역 기능](https://developer.chrome.com/docs/ai/translator-api)을 지원하는 환경이 필요합니다. 처음 사용할 때는 Chrome이 번역 모델을 내려받을 수 있으므로 인터넷에 연결한 상태에서 시작하세요.
+## インストール
 
-1. GitHub에서 **Code → Download ZIP**을 누르고 압축을 풉니다.
-2. 데스크톱 Chrome에서 `chrome://extensions`를 열고 **개발자 모드**를 켭니다.
-3. **압축해제된 확장 프로그램을 로드합니다**를 눌러 `manifest.json`이 있는 폴더를 선택합니다.
-4. 열어 둔 Udemy 탭이 있다면 새로고침합니다.
+デスクトップ版 Chrome 138 以降のうち、[Translator API](https://developer.chrome.com/docs/ai/translator-api) が使える環境が必要です。初回は翻訳モデルの取得にインターネット接続が必要な場合があります。
 
-## 사용법
+1. **Code → Download ZIP** で取得・展開します。
+2. `chrome://extensions` でデベロッパー モードを有効にします。
+3. パッケージ化されていない拡張機能の読み込みから、`manifest.json` のあるフォルダーを選び、Udemy タブを再読み込みします。
 
-Udemy 퀴즈를 열면 자동으로 번역합니다. 새 PC에서 번역이 시작되지 않으면 페이지를 한 번 클릭하고 모델 다운로드를 기다리세요. 별도 번역 API 키나 유료 번역 서버는 필요하지 않습니다.
+英語のクイズを開くと翻訳が始まります。初回はページをクリックし、モデルの準備を待ってください。
 
-## 제한 사항
+## テストと制限
 
-- 문제 번호는 Udemy 화면이 영어(`Question 1:`) 또는 한국어(`질문 1:`)일 때 확인한 패턴으로 인식합니다. **번역 출력은 일본어지만, 일본어로 설정된 Udemy 화면의 문제 번호 형식은 아직 지원하지 않습니다.**
-- 모든 퀴즈 유형을 검증한 것은 아닙니다. 별도 iframe 내부 문제는 지원하지 않으며, Udemy 화면 구조가 바뀌면 인식하지 못할 수 있습니다.
-- 같은 페이지에서 다른 퀴즈 번역 확장은 꺼 주세요. 두 확장이 같은 위치에 번역을 표시하면 서로 덮어쓸 수 있습니다.
+- 辞書のテストは `node --test tests/dictionary.test.js`。画面の確認手順は [テストシナリオ](docs/testing/scenarios/quiz/10-inline-translation.md) を参照してください。
+- 日本語は翻訳の出力言語です。問題番号は英語 `Question 1:` と韓国語 `질문 1:` の形式に対応し、日本語 UI の番号形式や iframe 内の問題は未対応です。
+- 動画字幕は対象外です。同じページで他のクイズ翻訳拡張を併用しないでください。
 
-## 개발
+## 関連ツール
 
-개발 용어를 추가하려면 `dictionary-terms.js`를 수정한 뒤 확장 프로그램과 Udemy 페이지를 새로고침합니다. 사전 테스트는 `node --test tests/dictionary.test.js`로 실행합니다.
+- [Dual Subtitles](https://github.com/songyu0608/udemy-dual-subtitles)：英語字幕と韓国語訳を同時に表示
+- [Live Japanese Captions](https://github.com/songyu0608/udemy-live-jp-captions)：英語字幕を日本語に切り替え
