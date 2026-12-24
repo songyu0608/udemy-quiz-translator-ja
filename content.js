@@ -594,8 +594,35 @@
   // Keep buttons that act as choice controls.
   const ANSWER_BUTTON = 'button:not([role="radio"], [role="checkbox"]), [role="button"]';
 
-  function answerText(element, range) {
-    if (!range && !element.querySelector(ANSWER_BUTTON)) {
+  // Ignore formatting whitespace, but never skip a choice's text node.
+  function adjacentNode(node, direction) {
+    let next = node[direction];
+    while (next && (next.nodeType === Node.COMMENT_NODE ||
+      (next.nodeType === Node.TEXT_NODE && !next.data.trim()))) {
+      next = next[direction];
+    }
+    return next;
+  }
+
+  function visible(element) {
+    return element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden";
+  }
+
+  function inlineBadge(span, choiceButton) {
+    // Unmarked badges use the UI spelling. Preserve lowercase words, lone
+    // choices and inline words followed by more prose.
+    if (!/^(Correct|Incorrect|Try again)$/.test(span.textContent.trim()) || !visible(span)) return false;
+    const before = adjacentNode(span, "previousSibling");
+    const after = adjacentNode(span, "nextSibling");
+    if (after?.nodeType === Node.TEXT_NODE) return false;
+    if (before?.nodeType === Node.TEXT_NODE) return true;
+    return [before, after].some(peer => peer?.nodeType === Node.ELEMENT_NODE &&
+      (peer.matches("span:not([role]), label") || peer === choiceButton) &&
+      visible(peer) && peer.innerText.trim());
+  }
+
+  function answerText(element, range, { control, label, choiceButton, badge }) {
+    if (!range && !badge && !element.querySelector(ANSWER_BUTTON)) {
       return linesOf(originalInnerText(element)).join("\n");
     }
 
@@ -608,10 +635,12 @@
         parts.push(collapseSpace ? node.data.replace(/[ \t\n\r]+/g, " ") : node.data);
         return;
       }
-      if (node.nodeType !== Node.ELEMENT_NODE || node.matches(INLINE_SELECTOR)) return;
+      if (node.nodeType !== Node.ELEMENT_NODE || node === badge || node.matches(INLINE_SELECTOR)) return;
       const { display, visibility, whiteSpaceCollapse } = getComputedStyle(node);
       if (display === "none" || visibility === "hidden") return;
-      if (node.matches(ANSWER_BUTTON) || node.tagName === "BR") {
+      const action = node.matches(ANSWER_BUTTON) && node !== choiceButton &&
+        !node.contains(control) && !node.contains(label);
+      if (action || node.tagName === "BR") {
         parts.push("\n");
         return;
       }
@@ -632,33 +661,45 @@
     const result = /^(Correct|Incorrect|Try again)$/i;
     const action = /^(Explain this further|Show explanation)$/i;
 
-    // Prefer an explicit boundary, even for a badge nested inside a label.
-    const follows = el => card.contains(el) && isAfter(control, el) && el.getClientRects().length;
+    // Some native inputs use an adjacent button as their only visible label.
+    const sibling = native && adjacentNode(control, "nextSibling");
+    const caption = sibling?.matches?.(ANSWER_BUTTON) && sibling.innerText?.trim();
+    const gradingAction = /^(Try again|Check(?: answers?)?|Submit(?: answers?)?)$/i;
+    const choiceButton = caption && !action.test(caption) && !gradingAction.test(caption) ? sibling : null;
+
     const badge = [...card.querySelectorAll('[role="status"]')]
-      .find(el => follows(el) && result.test(el.innerText?.trim()));
-    const details = badge ? [badge] : control.ariaDescribedByElements || [];
+      .find(el => visible(el) && result.test(el.innerText?.trim())) ||
+      [...card.querySelectorAll("span:not([role])")].find(el => inlineBadge(el, choiceButton));
+    const context = { control, label, badge };
+    function textOf(element, range) {
+      const text = answerText(element, range, context);
+      // A separate label takes precedence over an auxiliary button.
+      if (!choiceButton || (text && !result.test(linesOf(text)[0]))) return text;
+      return answerText(element, range, { ...context, choiceButton });
+    }
+
+    const details = [badge, ...(control.ariaDescribedByElements || [])];
     let source = "";
     let feedback = [];
     for (const detail of details) {
-      if (!follows(detail)) continue;
+      if (!detail || !card.contains(detail) || !isAfter(control, detail) || !visible(detail)) continue;
       const range = document.createRange();
       range.selectNodeContents(card);
       range.setEndBefore(detail);
-      source = answerText(card, range);
+      source = textOf(card, range);
       // aria-describedby can point to the choice itself. Try the next
       // description or fall back to the label if this leaves no choice text.
       if (!source) continue;
       range.selectNodeContents(card);
-      if (badge) range.setStartAfter(badge);
+      if (detail === badge) range.setStartAfter(badge);
       else range.setStartBefore(detail);
-      feedback = linesOf(answerText(card, range));
-      if (badge) feedback.unshift(badge.innerText.trim());
+      feedback = linesOf(textOf(card, range));
       break;
     }
 
     if (!source) {
-      const text = answerText(card);
-      const labelText = label && label !== card && answerText(label);
+      const text = textOf(card);
+      const labelText = label && label !== card && textOf(label);
       if (labelText && text.startsWith(labelText)) {
         source = labelText;
         feedback = linesOf(text.slice(labelText.length));
@@ -675,7 +716,7 @@
       feedback = lines.slice(boundary).concat(feedback);
       source = lines.slice(0, boundary).join("\n");
     }
-    const marker = feedback.find(line => result.test(line));
+    const marker = badge?.innerText.trim() || feedback.find(line => result.test(line));
     return {
       source,
       selected: native ? control.checked : control.getAttribute("aria-checked") === "true",

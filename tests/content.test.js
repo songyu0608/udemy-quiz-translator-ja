@@ -326,6 +326,109 @@ test("a standalone result before a description is not part of the source", async
   assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
 });
 
+for (const [name, first] of [
+  ["button-like label", '<label role="button"><input type=radio>North window</label>'],
+  ["button-like wrapper", '<div role="button"><label><input type=radio>North window</label></div>'],
+  ["button beside the input", '<input type=radio><button>North window</button>']
+]) {
+  test(`a ${name} supplies the choice without suppressing other translations`, async t => {
+    const page = await render(t, { first });
+    assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window"]);
+    assert.deepEqual(await page.locator(answers).allTextContents(), ["↳North window", "↳South window"]);
+    assert.equal(await page.locator(".uqt-explanation").count(), 0);
+  });
+}
+
+test("a choice button stays distinct from a result, an explanation and action buttons", async t => {
+  const page = await render(t, {
+    first: `<input type=checkbox><button><span>North window</span></button>
+            <span role="status">Incorrect</span><p>Open daily</p>
+            <button>Show explanation</button><button>Check answer</button>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
+test("a button-like wrapper keeps the label but skips nested actions", async t => {
+  const page = await render(t, {
+    first: `<div role="button"><label><input type=radio>North window</label>
+              <button>Show explanation</button><span role="button">Check answer</span></div>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window"]);
+});
+
+test("an action alone cannot stand in for a missing choice", async t => {
+  const page = await render(t, {
+    first: '<input type=radio><button>Show explanation</button><button>Check answer</button>'
+  });
+  assert.deepEqual(await page.evaluate(() => calls), []);
+});
+
+test("a separate inline result span stays out of the label", async t => {
+  const page = await render(t, {
+    first: '<label><input type=radio><span>North window</span> <span>Correct</span></label>'
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window"]);
+  assert.equal(await page.locator(".uqt-explanation").count(), 0);
+});
+
+test("inline badges before and after ARIA choices preserve the text and details", async t => {
+  const page = await render(t, {
+    setup: () => {
+      document.querySelector("ul").innerHTML = `
+        <li role="radio"><span>North window</span><span>Incorrect</span><p>Open daily</p></li>
+        <li role="radio"><span>Correct</span> <span>South window</span></li>`;
+    }
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
+test("an explicit badge before the label is not translated", async t => {
+  const page = await render(t, {
+    first: '<label><input type=radio><span role="status">Correct</span>North window</label>'
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window"]);
+});
+
+test("ordinary words in inline spans and a one-word choice survive", async t => {
+  const page = await render(t, {
+    setup: () => {
+      document.querySelector("ul").innerHTML = `
+        <li role="radio"><span>The date looks</span> <span>correct</span></li>
+        <li role="radio"><span>Correct</span></li>`;
+    }
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "The date looks correct", "Correct"]);
+});
+
+test("a separate label takes precedence over an adjacent auxiliary button", async t => {
+  const page = await render(t, {
+    first: '<input type=radio id="north"><button>More details</button><label for="north">North window</label>'
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window"]);
+});
+
+test("a one-word button can be the entire choice", async t => {
+  const page = await render(t, { first: '<input type=radio><button>Correct</button>' });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "Correct", "South window"]);
+});
+
+test("a title-case inline word followed by prose stays in the sentence", async t => {
+  const page = await render(t, {
+    first: '<label><input type=radio><span>New</span> <span>Correct</span> edition</label>'
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "New Correct edition", "South window"]);
+});
+
+test("a standalone result span after plain text keeps the explanation separate", async t => {
+  const page = await render(t, {
+    first: '<label><input type=radio>North window <span>Incorrect</span><p>Open daily</p></label>'
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
 test("destroy while waiting for a gesture prevents model creation", async t => {
   const page = await render(t, {
     setup: () => {
