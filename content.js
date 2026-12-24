@@ -591,6 +591,39 @@
     return linesOf(fragment.textContent).join("\n");
   }
 
+  // Keep buttons that act as choice controls.
+  const ANSWER_BUTTON = 'button:not([role="radio"], [role="checkbox"]), [role="button"]';
+
+  function answerText(element, range) {
+    if (!range && !element.querySelector(ANSWER_BUTTON)) {
+      return linesOf(originalInnerText(element)).join("\n");
+    }
+
+    // Keep CSS line boundaries and visibility when omitting inline actions
+    // or reading part of a card. A detached clone loses those styles.
+    const parts = [];
+    function visit(node, collapseSpace) {
+      if (range && !range.intersectsNode(node)) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        parts.push(collapseSpace ? node.data.replace(/[ \t\n\r]+/g, " ") : node.data);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || node.matches(INLINE_SELECTOR)) return;
+      const { display, visibility, whiteSpaceCollapse } = getComputedStyle(node);
+      if (display === "none" || visibility === "hidden") return;
+      if (node.matches(ANSWER_BUTTON) || node.tagName === "BR") {
+        parts.push("\n");
+        return;
+      }
+      const block = !display.startsWith("inline") && display !== "contents";
+      if (block) parts.push("\n");
+      node.childNodes.forEach(child => visit(child, whiteSpaceCollapse === "collapse"));
+      if (block) parts.push("\n");
+    }
+    visit(element);
+    return linesOf(parts.join("")).join("\n");
+  }
+
   function readAnswer(card, control) {
     const native = control.matches("input");
     const label = native
@@ -603,32 +636,44 @@
     const follows = el => card.contains(el) && isAfter(control, el) && el.getClientRects().length;
     const badge = [...card.querySelectorAll('[role="status"]')]
       .find(el => follows(el) && result.test(el.innerText?.trim()));
-    const detail = badge || control.ariaDescribedByElements?.find(follows);
-    let source, feedback;
-    if (detail) {
+    const details = badge ? [badge] : control.ariaDescribedByElements || [];
+    let source = "";
+    let feedback = [];
+    for (const detail of details) {
+      if (!follows(detail)) continue;
       const range = document.createRange();
       range.selectNodeContents(card);
       range.setEndBefore(detail);
-      source = rangeText(range);
+      source = answerText(card, range);
+      // aria-describedby can point to the choice itself. Try the next
+      // description or fall back to the label if this leaves no choice text.
+      if (!source) continue;
       range.selectNodeContents(card);
       if (badge) range.setStartAfter(badge);
       else range.setStartBefore(detail);
-      feedback = linesOf(rangeText(range));
+      feedback = linesOf(answerText(card, range));
       if (badge) feedback.unshift(badge.innerText.trim());
-    } else {
-      // Preserve the entire label, including words like "correct". Without
-      // a label only a standalone result line can start the feedback.
-      const lines = linesOf(originalInnerText(card));
-      const text = lines.join("\n");
-      const labelText = label && linesOf(originalInnerText(label)).join("\n");
+      break;
+    }
+
+    if (!source) {
+      const text = answerText(card);
+      const labelText = label && label !== card && answerText(label);
       if (labelText && text.startsWith(labelText)) {
         source = labelText;
         feedback = linesOf(text.slice(labelText.length));
       } else {
-        const boundary = lines.findIndex((line, i) => i > 0 && result.test(line));
-        feedback = boundary < 0 ? [] : lines.splice(boundary);
-        source = lines.join("\n");
+        source = text;
       }
+    }
+
+    // A standalone result can occur inside a label or an ARIA control.
+    // Keep the first line and ordinary phrases ending in "correct".
+    const lines = linesOf(source);
+    const boundary = lines.findIndex((line, i) => i > 0 && result.test(line));
+    if (boundary >= 0) {
+      feedback = lines.slice(boundary).concat(feedback);
+      source = lines.slice(0, boundary).join("\n");
     }
     const marker = feedback.find(line => result.test(line));
     return {

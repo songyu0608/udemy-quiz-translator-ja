@@ -227,6 +227,105 @@ test("described details are separate from an unlabelled multi-line control", asy
     ["Studio notes", "North gate\nWest terrace", "Open daily", "South window"]);
 });
 
+test("a result line added inside a label keeps the original text and cached translation", async t => {
+  const page = await render(t, {
+    first: "<label><input type=radio>The date looks <em>correct</em></label>"
+  });
+  await page.evaluate(() => {
+    document.querySelector("label").insertAdjacentHTML("beforeend", "<br><span>Correct</span>");
+  });
+  await page.clock.runFor(410);
+  assert.deepEqual(await page.locator(answers).allTextContents(), ["↳The date looks correct", "↳South window"]);
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "The date looks correct", "South window"]);
+  assert.equal(await page.locator(".uqt-explanation").count(), 0);
+});
+
+test("a result inside a multi-paragraph label separates feedback inside and outside it", async t => {
+  const page = await render(t, {
+    first: `<label><input type=checkbox><p>North window</p><p>Blue curtain</p>
+              <div>Incorrect</div><p>Painted in May</p></label>
+            <p>By the studio</p>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls),
+    ["Studio notes", "North window\nBlue curtain", "Painted in May\nBy the studio", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(),
+    ["解説\n↳Painted in May\nBy the studio"]);
+});
+
+test("inline explanation buttons stay in the DOM and out of the translated label", async t => {
+  const page = await render(t, {
+    first: `<label><input type=radio>North window<button><span>Show explanation</span></button></label>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window"]);
+  assert.deepEqual(await page.locator("label button").allTextContents(), ["Show explanation"]);
+  assert.equal(await page.locator(".uqt-explanation").count(), 0);
+});
+
+test("buttons do not flatten CSS result lines or expose hidden text", async t => {
+  const page = await render(t, {
+    first: `<label><input type=radio>North window<span style="display:none">Unused draft</span>
+              <span style="display:block">Incorrect</span>Open daily<button>Show explanation</button></label>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
+test("a source-code newline before an inline word is not a rendered result line", async t => {
+  const page = await render(t, {
+    first: `<label><input type=radio>The date looks
+              <em>correct</em><button>Show explanation</button></label>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "The date looks correct", "South window"]);
+});
+
+test("a button between a result and its details keeps the two lines separate", async t => {
+  const page = await render(t, {
+    first: `<label><input type=radio>North window<br>Incorrect<button>Show explanation</button>Open daily</label>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
+test("ARIA radio cards separate result lines, actions and details from the label", async t => {
+  const page = await render(t, {
+    setup: () => {
+      document.querySelector("ul").innerHTML = `
+        <li role="radio">North window<br>Blue curtain<br>Try again<br>Painted in May<button>Show explanation</button></li>
+        <li role="radio">South window<div>Correct</div><span role="button">Explain this further</span></li>`;
+    }
+  });
+  assert.deepEqual(await page.evaluate(() => calls),
+    ["Studio notes", "North window\nBlue curtain", "Painted in May", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Painted in May"]);
+});
+
+test("a description pointing at the label text does not suppress the entire page", async t => {
+  const page = await render(t, {
+    first: `<label><input type=radio aria-describedby="caption"><span id="caption">North window</span></label>`
+  });
+  assert.deepEqual(await page.locator(question).allTextContents(), ["↳Studio notes"]);
+  assert.deepEqual(await page.locator(answers).allTextContents(), ["↳North window", "↳South window"]);
+  assert.equal(await page.locator(".uqt-explanation").count(), 0);
+});
+
+test("when the first description is the source, the next one can still supply feedback", async t => {
+  const page = await render(t, {
+    first: `<input type=checkbox aria-describedby="caption note"><p id="caption">North window</p>
+            <div id="note">Open daily</div>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
+test("a standalone result before a description is not part of the source", async t => {
+  const page = await render(t, {
+    first: `<label><input type=checkbox aria-describedby="note">North window<br>Incorrect</label>
+            <p id="note">Open daily</p>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
 test("destroy while waiting for a gesture prevents model creation", async t => {
   const page = await render(t, {
     setup: () => {
