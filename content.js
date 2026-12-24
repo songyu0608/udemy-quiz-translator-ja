@@ -20,6 +20,7 @@
 
   let translator = null;
   let creating = null;
+  const lifetime = new AbortController();
   let seq = 0;
   let lastKey = "";
   let debounceTimer;
@@ -405,6 +406,7 @@
 
   function inlineIsCurrent(quiz) {
     return !!lastRendered &&
+      lastRendered.quiz.nodes.header === quiz.nodes.header &&
       lastRendered.cards.length === quiz.nodes.cards.length &&
       lastRendered.cards.every((card, i) =>
         card === quiz.nodes.cards[i] && card.isConnected
@@ -420,12 +422,14 @@
       document.removeEventListener("keydown", start, true);
       void initialize();
     };
-    document.addEventListener("pointerdown", start, true);
-    document.addEventListener("keydown", start, true);
+    const options = { capture: true, signal: lifetime.signal };
+    document.addEventListener("pointerdown", start, options);
+    document.addEventListener("keydown", start, options);
     console.info(LOG, "Waiting for a page click to download the translation model.");
   }
 
   async function initialize() {
+    if (lifetime.signal.aborted) return;
     if (translator) {
       schedule(true);
       return;
@@ -452,7 +456,12 @@
       });
 
       creating = promise;
-      translator = await promise;
+      const instance = await promise;
+      if (lifetime.signal.aborted) {
+        instance.destroy?.();
+        return;
+      }
+      translator = instance;
 
       lastKey = "";
       schedule(true);
@@ -471,6 +480,7 @@
 
     try {
       const availability = await Translator.availability(LANGS);
+      if (lifetime.signal.aborted) return;
 
       if (availability === "available") {
         void initialize();
@@ -540,7 +550,7 @@
 
   function cardOf(control) {
     let cur = control;
-    let best = control.parentElement;
+    let best = control.matches("input") ? control.parentElement : control;
 
     while (
       cur.parentElement &&
@@ -564,18 +574,78 @@
     return best;
   }
 
+  function linesOf(text) {
+    return text.split(/\n+/).map(line => line.trim()).filter(Boolean);
+  }
+
+  function rangeText(range) {
+    const fragment = range.cloneContents();
+    fragment.querySelectorAll(`${INLINE_SELECTOR}, script, style, [hidden]`).forEach(node => node.remove());
+    // A detached fragment has no rendered innerText. Mark block boundaries
+    // before reading textContent, leaving adjacent inline text untouched.
+    const blocks = "p, div, li, pre, blockquote, section, h1, h2, h3, h4, h5, h6, br, button";
+    for (const node of fragment.querySelectorAll(blocks)) {
+      node.before("\n");
+      node.after("\n");
+    }
+    return linesOf(fragment.textContent).join("\n");
+  }
+
+  function readAnswer(card, control) {
+    const native = control.matches("input");
+    const label = native
+      ? Array.from(control.labels || []).find(el => card.contains(el))
+      : control;
+    const result = /^(Correct|Incorrect|Try again)$/i;
+    const action = /^(Explain this further|Show explanation)$/i;
+
+    // Prefer an explicit boundary, even for a badge nested inside a label.
+    const follows = el => card.contains(el) && isAfter(control, el) && el.getClientRects().length;
+    const badge = [...card.querySelectorAll('[role="status"]')]
+      .find(el => follows(el) && result.test(el.innerText?.trim()));
+    const detail = badge || control.ariaDescribedByElements?.find(follows);
+    let source, feedback;
+    if (detail) {
+      const range = document.createRange();
+      range.selectNodeContents(card);
+      range.setEndBefore(detail);
+      source = rangeText(range);
+      range.selectNodeContents(card);
+      if (badge) range.setStartAfter(badge);
+      else range.setStartBefore(detail);
+      feedback = linesOf(rangeText(range));
+      if (badge) feedback.unshift(badge.innerText.trim());
+    } else {
+      // Preserve the entire label, including words like "correct". Without
+      // a label only a standalone result line can start the feedback.
+      const lines = linesOf(originalInnerText(card));
+      const text = lines.join("\n");
+      const labelText = label && linesOf(originalInnerText(label)).join("\n");
+      if (labelText && text.startsWith(labelText)) {
+        source = labelText;
+        feedback = linesOf(text.slice(labelText.length));
+      } else {
+        const boundary = lines.findIndex((line, i) => i > 0 && result.test(line));
+        feedback = boundary < 0 ? [] : lines.splice(boundary);
+        source = lines.join("\n");
+      }
+    }
+    const marker = feedback.find(line => result.test(line));
+    return {
+      source,
+      selected: native ? control.checked : control.getAttribute("aria-checked") === "true",
+      status: marker ? (/^correct$/i.test(marker) ? "correct" : "wrong") : "",
+      explanation: feedback.filter(line => !result.test(line) && !action.test(line)).join("\n")
+    };
+  }
+
   function extractQuiz() {
-    const headerNode = findText(
-      /^(?:Question|질문)\s*(\d+)\s*:/i
-    );
+    const prefix = /^\s*(?:Question|질문)\s*(\d+)\s*:/i;
+    const headerNode = findText(prefix);
 
     if (!headerNode) return null;
 
-    const number = headerNode.nodeValue.match(
-      /(?:Question|질문)\s*(\d+)\s*:/i
-    )?.[1];
-
-    if (!number) return null;
+    const [heading, number] = headerNode.nodeValue.match(prefix);
 
     const footerNode = findText(
       new RegExp(
@@ -608,96 +678,14 @@
 
     const cards = controls.map(cardOf);
 
-    const answers = cards.map((card, i) => {
-      const lines = originalInnerText(card)
-        .split(/\n+/)
-        .map(s => s.trim())
-        .filter(Boolean);
+    const answers = cards.map((card, i) => readAnswer(card, controls[i]));
+    if (answers.some(a => !a.source)) return null;
 
-      const raw = lines[0] || "";
-
-      const source = raw.replace(
-        /\s*(?:Correct|Try again|Incorrect)\s*$/i,
-        ""
-      ).trim();
-
-      const feedback = lines.slice(1).filter(s =>
-        !/^(Correct|Incorrect|Try again|Explain this further|Show explanation)$/i.test(s)
-      );
-
-      const isCorrect = lines.some(s =>
-        /(?:^|\s)Correct\s*$/i.test(s)
-      );
-
-      const isWrong = lines.some(s =>
-        /(?:^|\s)(?:Try again|Incorrect)\s*$/i.test(s)
-      );
-
-      const el = controls[i];
-
-      return {
-        source,
-        selected: el.matches("input")
-          ? el.checked
-          : el.getAttribute("aria-checked") === "true",
-        status: isCorrect
-          ? "correct"
-          : isWrong
-            ? "wrong"
-            : "",
-        explanation: feedback.join("\n").trim()
-      };
-    });
-
-    if (answers.some(a => !a.source)) {
-      return null;
-    }
-
-    let question = "";
-
-    try {
-      const range = document.createRange();
-
-      range.setStartAfter(headerNode);
-      range.setEndBefore(cards[0]);
-
-      // Ignore previously injected translations in the question range.
-      const fragment = range.cloneContents();
-      fragment.querySelectorAll(INLINE_SELECTOR).forEach(node => node.remove());
-      question = (fragment.textContent || "").trim();
-    } catch (_) {}
-
-    if (!question) {
-      const all = document.body.innerText;
-
-      const prefix = new RegExp(
-        `(?:Question|질문)\\s*${number}\\s*:\\s*`,
-        "i"
-      );
-
-      const start = prefix.exec(all);
-
-      if (start) {
-        const rest = all.slice(
-          start.index + start[0].length
-        );
-
-        const boundary = rest.indexOf(
-          answers[0].source
-        );
-
-        if (boundary > 0) {
-          question = rest.slice(0, boundary).trim();
-        }
-      }
-    }
-
+    const range = document.createRange();
+    range.setStart(headerNode, heading.length);
+    range.setEndBefore(cards[0]);
+    const question = rangeText(range);
     if (!question) return null;
-
-    question = question.replace(
-      /^\s*(?:Question|질문)\s*\d+\s*:/i,
-      ""
-    ).trim();
 
     return {
       number,
@@ -720,7 +708,8 @@
     const restored = dictionary.restore(await translator.translate(text), terms);
     if (restored !== null) return restored;
 
-    console.debug(LOG, "Dictionary placeholder lost; using plain translation.", source);
+    lifetime.signal.throwIfAborted();
+    console.debug(LOG, "Dictionary placeholder lost; using plain translation.");
     return translator.translate(source);
   }
 
@@ -732,8 +721,14 @@
     }
 
     const p = translateWithDictionary(source)
+      .then(text => {
+        if (typeof text !== "string" || !text.trim()) {
+          throw new Error("No translated text received.");
+        }
+        return text;
+      })
       .catch(err => {
-        cache.delete(source);
+        if (cache.get(source) === p) cache.delete(source);
         throw err;
       });
 
@@ -746,10 +741,15 @@
     return p;
   }
 
+  // Exclude DOM references so equivalent replacements can share translations.
+  function quizKey({ number, question, answers }) {
+    return JSON.stringify({ number, question, answers });
+  }
+
   async function update() {
     if (!translator) return;
 
-    const quiz = extractQuiz();
+    let quiz = extractQuiz();
 
     if (!quiz) {
       ++seq; // An in-flight translation must not render an obsolete question.
@@ -759,12 +759,7 @@
       return;
     }
 
-    // DOM references must not be serialized as part of the content key.
-    const key = JSON.stringify({
-      number: quiz.number,
-      question: quiz.question,
-      answers: quiz.answers
-    });
+    const key = quizKey(quiz);
 
     if (key === lastKey) {
       // Udemy can replace its answer elements with identical text.
@@ -788,17 +783,25 @@
 
     try {
       const questionJa = await translateCached(quiz.question);
+      if (mySeq !== seq) return;
       const answersJa = [];
 
       for (const a of quiz.answers) {
-        answersJa.push({
-          ...a,
-          ja: await translateCached(a.source),
-          explanationJa: await translateCached(a.explanation)
-        });
+        const ja = await translateCached(a.source);
+        if (mySeq !== seq) return;
+        const explanationJa = await translateCached(a.explanation);
+        if (mySeq !== seq) return;
+        answersJa.push({ ...a, ja, explanationJa });
       }
 
-      if (mySeq !== seq) return;
+      // The DOM may have changed before the debounced observer runs. Rebind
+      // identical text to live anchors, but never publish a superseded result.
+      quiz = extractQuiz();
+      if (!quiz || quizKey(quiz) !== key) {
+        lastKey = "";
+        schedule(true);
+        return;
+      }
 
       showInlineTranslations(quiz, questionJa, answersJa);
       lastRendered = {
@@ -819,6 +822,7 @@
   }
 
   function schedule(immediate = false) {
+    if (lifetime.signal.aborted) return;
     clearTimeout(debounceTimer);
 
     debounceTimer = setTimeout(
@@ -917,6 +921,8 @@
       schedule(true);
     },
     destroy: () => {
+      if (lifetime.signal.aborted) return;
+      lifetime.abort();
       observer.disconnect();
       clearTimeout(debounceTimer);
       clearInterval(interval);
