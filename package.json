@@ -1,0 +1,13 @@
+{
+  "name": "udemy-quiz-translator-ja",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  }
+}
