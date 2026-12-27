@@ -608,17 +608,44 @@
     return element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden";
   }
 
-  function inlineBadge(span, choiceButton) {
-    // Unmarked badges use the UI spelling. Preserve lowercase words, lone
-    // choices and inline words followed by more prose.
+  const RESULT_WORD = /^(Correct|Incorrect|Try again)$/i;
+  // A bare result word can itself be the choice. Only trust the same text
+  // node we saw before grading, never the order of two result-like words.
+  const choiceWords = new WeakMap();
+
+  function inlineBadge(span, choiceButton, hasOtherFeedback) {
     if (!/^(Correct|Incorrect|Try again)$/.test(span.textContent.trim()) || !visible(span)) return false;
     const before = adjacentNode(span, "previousSibling");
     const after = adjacentNode(span, "nextSibling");
-    if (after?.nodeType === Node.TEXT_NODE) return false;
-    if (before?.nodeType === Node.TEXT_NODE) return true;
-    return [before, after].some(peer => peer?.nodeType === Node.ELEMENT_NODE &&
-      (peer.matches("span:not([role]), label") || peer === choiceButton) &&
-      visible(peer) && peer.innerText.trim());
+    function inlineText(node) {
+      if (node?.nodeType === Node.TEXT_NODE) return node.data.trim();
+      if (node?.nodeType !== Node.ELEMENT_NODE || !visible(node)) return "";
+      if (node !== choiceButton && node.matches(ANSWER_BUTTON)) return "";
+      return getComputedStyle(node).display.startsWith("inline") ? node.innerText?.trim() || "" : "";
+    }
+
+    const left = inlineText(before);
+    const right = inlineText(after);
+    if (left && right) return false; // A word inside a formatted sentence.
+    const peer = left ? before : after;
+    const text = left || right;
+    if (!text) return false;
+    if (RESULT_WORD.test(text)) {
+      const node = peer.nodeType === Node.TEXT_NODE ? peer : peer.firstChild;
+      return choiceWords.get(node) === text;
+    }
+    if (peer === choiceButton || peer.matches?.("label")) return true;
+    // An isolated leading span may start a word or a sentence. Require a
+    // word break and independent evidence of grading on another card.
+    if (!left) {
+      return peer.matches?.("span:not([role])") && span.nextSibling !== peer &&
+        !/^[a-z]/.test(right) && hasOtherFeedback();
+    }
+    // Keep joined words such as AutoCorrect unless a feedback block follows.
+    const separated = span.previousSibling !== before || /\s$/.test(before.textContent) ||
+      /^\s/.test(span.textContent);
+    if (!separated && !after?.matches?.("p, div, br")) return false;
+    return before.nodeType === Node.TEXT_NODE || before.matches("span:not([role])");
   }
 
   function answerText(element, range, { control, label, choiceButton, badge }) {
@@ -653,12 +680,11 @@
     return linesOf(parts.join("")).join("\n");
   }
 
-  function readAnswer(card, control) {
+  function readAnswer(card, control, cards) {
     const native = control.matches("input");
     const label = native
       ? Array.from(control.labels || []).find(el => card.contains(el))
       : control;
-    const result = /^(Correct|Incorrect|Try again)$/i;
     const action = /^(Explain this further|Show explanation)$/i;
 
     // Some native inputs use an adjacent button as their only visible label.
@@ -667,14 +693,18 @@
     const gradingAction = /^(Try again|Check(?: answers?)?|Submit(?: answers?)?)$/i;
     const choiceButton = caption && !action.test(caption) && !gradingAction.test(caption) ? sibling : null;
 
+    const hasOtherFeedback = () => cards.some(other => other !== card &&
+      [...other.querySelectorAll('[role="status"], span:not([role]):has(+ p, + div, + br)')]
+        .some(el => visible(el) && RESULT_WORD.test(el.innerText?.trim())));
     const badge = [...card.querySelectorAll('[role="status"]')]
-      .find(el => visible(el) && result.test(el.innerText?.trim())) ||
-      [...card.querySelectorAll("span:not([role])")].find(el => inlineBadge(el, choiceButton));
+      .find(el => visible(el) && RESULT_WORD.test(el.innerText?.trim())) ||
+      [...card.querySelectorAll("span:not([role])")].find(el => inlineBadge(el, choiceButton, hasOtherFeedback));
     const context = { control, label, badge };
     function textOf(element, range) {
       const text = answerText(element, range, context);
       // A separate label takes precedence over an auxiliary button.
-      if (!choiceButton || (text && !result.test(linesOf(text)[0]))) return text;
+      if (!choiceButton || (text && !RESULT_WORD.test(linesOf(text)[0]))) return text;
+      if (label && answerText(label, null, context)) return text;
       return answerText(element, range, { ...context, choiceButton });
     }
 
@@ -711,17 +741,27 @@
     // A standalone result can occur inside a label or an ARIA control.
     // Keep the first line and ordinary phrases ending in "correct".
     const lines = linesOf(source);
-    const boundary = lines.findIndex((line, i) => i > 0 && result.test(line));
+    const boundary = lines.findIndex((line, i) => i > 0 && RESULT_WORD.test(line));
     if (boundary >= 0) {
       feedback = lines.slice(boundary).concat(feedback);
       source = lines.slice(0, boundary).join("\n");
     }
-    const marker = badge?.innerText.trim() || feedback.find(line => result.test(line));
+    const marker = badge?.innerText.trim() || feedback.find(line => RESULT_WORD.test(line));
+    if (!marker && RESULT_WORD.test(source)) {
+      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.data.trim() === source && visible(node.parentElement)) {
+          choiceWords.set(node, source);
+          break;
+        }
+      }
+    }
     return {
       source,
       selected: native ? control.checked : control.getAttribute("aria-checked") === "true",
       status: marker ? (/^correct$/i.test(marker) ? "correct" : "wrong") : "",
-      explanation: feedback.filter(line => !result.test(line) && !action.test(line)).join("\n")
+      explanation: feedback.filter(line => !RESULT_WORD.test(line) && !action.test(line)).join("\n")
     };
   }
 
@@ -764,7 +804,7 @@
 
     const cards = controls.map(cardOf);
 
-    const answers = cards.map((card, i) => readAnswer(card, controls[i]));
+    const answers = cards.map((card, i) => readAnswer(card, controls[i], cards));
     if (answers.some(a => !a.source)) return null;
 
     const range = document.createRange();

@@ -429,6 +429,93 @@ test("a standalone result span after plain text keeps the explanation separate",
   assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
 });
 
+for (const kind of ["native", "ARIA"]) {
+  test(`${kind} one-word choices stay put when a bare result is added`, async t => {
+    const page = await render(t, {
+      setup: kind === "native" ? () => {
+        document.querySelector("ul").innerHTML = `
+          <li><label><input type=radio><span>Correct</span></label></li>
+          <li><label><input type=radio><span>Incorrect</span></label></li>`;
+      } : () => {
+        document.querySelector("ul").innerHTML = `
+          <li role="radio"><span>Correct</span></li>
+          <li role="radio"><span>Incorrect</span></li>`;
+      }
+    });
+    const expected = ["↳Correct", "↳Incorrect"];
+    assert.deepEqual(await page.locator(answers).allTextContents(), expected);
+    await page.evaluate(() => {
+      const [first, second] = document.querySelectorAll("label > span, [role=radio] > span");
+      first.insertAdjacentHTML("afterend", " <span>Incorrect</span>");
+      second.insertAdjacentHTML("afterend", " <span>Correct</span>");
+    });
+    await page.clock.runFor(410);
+    assert.deepEqual(await page.locator(answers).allTextContents(), expected);
+    assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "Correct", "Incorrect"]);
+    assert.equal(await page.locator(".uqt-explanation").count(), 0);
+  });
+}
+
+test("two unmarked result words with no prior choice stay together", async t => {
+  const page = await render(t, {
+    first: '<label><input type=radio><span>Correct</span> <span>Incorrect</span></label>'
+  });
+  assert.deepEqual(await page.locator(answers).allTextContents(), ["↳Correct Incorrect", "↳South window"]);
+  assert.equal(await page.locator(".uqt-explanation").count(), 0);
+});
+
+test("a marked status still separates from a result-like choice", async t => {
+  const page = await render(t, {
+    first: '<label><input type=radio><span>Correct</span> <span role="status">Incorrect</span><p>Open daily</p></label>'
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "Correct", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
+for (const [markup, source] of [
+  ["<span>Correct</span><span>ion fluid</span>", "Correction fluid"],
+  ["<span>Auto</span><span>Correct</span>", "AutoCorrect"],
+  ["<span>Correct</span> <span>the spelling</span>", "Correct the spelling"],
+  ["New <span>Correct</span> <em>edition</em>", "New Correct edition"],
+  ["<span>Use</span> <span>Correct</span> <span>mode</span>", "Use Correct mode"]
+]) {
+  test(`inline formatting preserves the full phrase "${source}"`, async t => {
+    const page = await render(t, { first: `<label><input type=radio>${markup}</label>` });
+    assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", source, "South window"]);
+    assert.equal(await page.locator(".uqt-explanation").count(), 0);
+  });
+}
+
+test("a result beside an action or icon still separates from the original choice", async t => {
+  const page = await render(t, {
+    setup: () => {
+      document.querySelector("ul").innerHTML = `
+        <li role="radio"><span>North window</span> <span>Correct</span><button>Show explanation</button></li>
+        <li role="radio"><span>South window</span> <span>Incorrect</span><svg></svg><p>Open daily</p></li>`;
+    }
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window", "Open daily"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
+test("a description naming the explicit label cannot promote an auxiliary button", async t => {
+  const page = await render(t, {
+    first: `<input type=radio id="north" aria-describedby="cap"><button>More details</button>
+            <label for="north" id="cap">North window</label>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window"]);
+  assert.equal(await page.locator(".uqt-explanation").count(), 0);
+});
+
+test("an auxiliary button does not obscure a later description", async t => {
+  const page = await render(t, {
+    first: `<input type=radio id="north" aria-describedby="cap note"><button>More details</button>
+            <label for="north"><span id="cap">North window</span></label><p id="note">Open daily</p>`
+  });
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "Open daily", "South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
 test("destroy while waiting for a gesture prevents model creation", async t => {
   const page = await render(t, {
     setup: () => {
