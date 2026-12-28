@@ -7,3 +7,6 @@ tmp/
 scripts/debug/
 # Agent workspace
 docs/.agent/
+
+# Browser test dependencies
+node_modules/
