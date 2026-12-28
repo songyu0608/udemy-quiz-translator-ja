@@ -987,6 +987,8 @@
     attributeFilter: [
       "class",
       "checked",
+      "hidden",
+      "aria-describedby",
       "aria-checked"
     ]
   });

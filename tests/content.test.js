@@ -227,6 +227,36 @@ test("described details are separate from an unlabelled multi-line control", asy
     ["Studio notes", "North gate\nWest terrace", "Open daily", "South window"]);
 });
 
+test("revealing and hiding existing feedback updates translations without replacing nodes", async t => {
+  const page = await render(t, {
+    first: `<label><input type=radio>North window</label>
+            <div id="grade" hidden><span role="status">Incorrect</span><p>Open daily</p></div>`
+  });
+  assert.equal(await page.locator(".uqt-explanation").count(), 0);
+
+  await page.locator("#grade").evaluate(el => { el.hidden = false; });
+  await page.clock.runFor(410);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+
+  await page.locator("#grade").evaluate(el => { el.hidden = true; });
+  await page.clock.runFor(410);
+  assert.equal(await page.locator(".uqt-explanation").count(), 0);
+  assert.deepEqual(await page.locator(answers).allTextContents(), ["↳North window", "↳South window"]);
+  assert.deepEqual(await page.evaluate(() => calls), ["Studio notes", "North window", "South window", "Open daily"]);
+});
+
+test("changing only aria-describedby moves the existing detail out of the choice", async t => {
+  const page = await render(t, {
+    first: '<input type=checkbox><p>North gate</p><p id="note">Open daily</p>'
+  });
+  assert.deepEqual(await page.locator(answers).allTextContents(), ["↳North gate\nOpen daily", "↳South window"]);
+
+  await page.locator("input[type=checkbox]").evaluate(el => el.setAttribute("aria-describedby", "note"));
+  await page.clock.runFor(410);
+  assert.deepEqual(await page.locator(answers).allTextContents(), ["↳North gate", "↳South window"]);
+  assert.deepEqual(await page.locator(".uqt-explanation").allTextContents(), ["解説\n↳Open daily"]);
+});
+
 test("a result line added inside a label keeps the original text and cached translation", async t => {
   const page = await render(t, {
     first: "<label><input type=radio>The date looks <em>correct</em></label>"
